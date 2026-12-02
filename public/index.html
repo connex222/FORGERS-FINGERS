@@ -207,7 +207,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   let lots = {}, lotList = [], lotsRound = -1;
   let me = load();
   const auc = { round: -1, sel: null, amount: 2, heart: null };
-  let pendingDrawing = null, lastPhase = '';
+  let pendingDrawing = null, lastPhase = '', reconnectUntil = 0, rejoining = false;
   try { pendingDrawing = JSON.parse(sessionStorage.getItem('ff-pending-drawing') || 'null'); } catch { pendingDrawing = null; }
   function keepPending() {
     try {
@@ -234,11 +234,20 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   /* ---------- Socket ---------- */
   const sock = FF.socket({
     open() {
-      $('#net').hidden = true;
-      if (me.code && me.pid && me.resumeToken) sock.send({ t: 'join', code: me.code, pid: me.pid, resumeToken: me.resumeToken, name: me.name });
-      else if (!joined) render();
+      if (me.code && me.pid && me.resumeToken) {
+        rejoining = true;
+        $('#net').hidden = false;
+        $('#net').textContent = 'Reconnecting to your seat…';
+        sock.send({ t: 'join', code: me.code, pid: me.pid, resumeToken: me.resumeToken, name: me.name });
+      } else {
+        $('#net').hidden = true;
+        if (!joined) render();
+      }
     },
-    close() { $('#net').hidden = false; },
+    close() {
+      $('#net').hidden = false;
+      $('#net').textContent = 'Connection lost. Reconnecting…';
+    },
     message(m) {
       switch (m.t) {
         case 'serverRestarting':
@@ -248,10 +257,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
         case 'joined':
           if (!joined) FF.sfx('join', {volume:0.25});
           joined = true; me.pid = m.pid; me.code = m.code; me.name = m.name; if (m.resumeToken) me.resumeToken = m.resumeToken; save();
-          wakeLock(); sendPending();
+          wakeLock();
           break;
         case 'error':
-          if (['noroom', 'started', 'resume_denied'].includes(m.code)) { clearSession(); joined = false; S = null; key = ''; render(); }
+          if (['noroom', 'started', 'resume_denied'].includes(m.code)) { clearSession(); joined = false; rejoining = false; $('#net').hidden = true; S = null; key = ''; render(); }
           if (['drawing_invalid','drawing_size','drawing_id'].includes(m.code)) {
             pendingDrawing = null; keepPending(); key = ''; render();
           }
@@ -298,6 +307,15 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   /* ---------- State ---------- */
   function onState(s) {
     S = s;
+    reconnectUntil = Date.now() + (s.reconnectGraceMs || 0);
+    $('#net').hidden = true;
+    if (rejoining) {
+      rejoining = false;
+      if (s.phase === 'draw') toast(s.you.submitted ? 'Painting received by the gallery.' : pendingDrawing ? 'Sending your saved painting again…' : 'Painting still open. You can keep drawing.');
+      if (s.phase === 'auction' && !s.you.isMaster) toast(s.you.bid
+        ? (s.you.bid.pass ? 'Your Pass was received.' : 'Your sealed bid was received.')
+        : 'No auction decision received. You can still bid or pass.');
+    }
     FF.setTimeLeft(s.timeLeft);
     document.body.classList.toggle('after', s.settings.deck === 'adult');
     document.body.dataset.phase = s.phase;
@@ -316,10 +334,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
     switch (S.phase) {
       case 'lobby': return 'lobby:' + JSON.stringify([S.settings, S.adultConfirmed, y.isVip, y.avatar, S.players.length, S.players.filter(p => p.connected).length]);
       case 'draw': return y.submitted
-        ? `drawn:${r}:${S.players.filter(p => p.connected && !p.submitted).length}:${y.isVip}`
+        ? `drawn:${r}:${S.players.filter(p => !p.submitted).length}:${y.isVip}`
         : `draw:${r}:${y.isVip}`;
       case 'auction': return y.isMaster ? `amaster:${r}:${ready}:${y.isVip}`
-        : y.bid ? `abid:${r}:${S.players.filter(p => p.connected && p.id !== S.masterId && !p.bid).length}:${y.isVip}`
+        : y.bid ? `abid:${r}:${S.players.filter(p => p.id !== S.masterId && !p.bid).length}:${y.isVip}`
         : `auction:${r}:${ready}:${y.isVip}`;
       case 'final': return 'final:' + y.isVip;
       default: return `${S.phase}:${r}:${y.isVip}`;
@@ -403,6 +421,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
         <div class="field"><label>Collection</label>${seg('deck', [['family', 'Family'], ['adult', 'After Hours 18+']], st.deck)}</div>
         <div class="field"><label>Painting time</label>${seg('drawTime', [[60, '60 s'], [90, '90 s'], [120, '120 s']], st.drawTime)}</div>
         <div class="field"><label>Each player is the Master</label>${seg('laps', [[1, 'Once'], [2, 'Twice']], st.laps)}</div>
+        <p class="small">About ${S.matchEstimateMinutes} min. Rounds can finish early.</p>
       </div>`;
 
     app.innerHTML = `${barHTML('In the lobby')}
@@ -461,7 +480,9 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
         <button type="button" id="drawHelp" aria-label="How to Play">Help</button>
       </header>
       <div class="paint-prompt ${y.isMaster ? 'master' : ''}">
-        <p class="k">${y.isMaster ? 'The true title — for the Master’s eyes only' : 'The catalogue entry — for your forgery'}</p>
+        <p class="k">${S.round === 1
+          ? (y.isMaster ? 'Paint this secret title. Leave a clue some collectors will spot.' : 'Use this clue to make a forgery that could pass for the genuine painting.')
+          : (y.isMaster ? 'The true title — for the Master’s eyes only' : 'The catalogue entry — for your forgery')}</p>
         <p class="v">${esc(y.isMaster ? (y.secretTitle || '') : (S.catalogue || ''))}</p>
       </div>
       <div class="paint-identity"><div class="artist">${FF.avatar(y.avatar, y.name)}
@@ -499,7 +520,14 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Sure?'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Clear'; }, 2500); return; }
       pad.strokes = []; pad.total = 0; repaint(); saveDraft(); delete b.dataset.sure; b.textContent = 'Clear';
     });
-    $('#submit').addEventListener('click', submitDrawing);
+    if (pendingDrawing) {
+      $('#submit').disabled = true;
+      $('#submit').textContent = 'Waiting for receipt…';
+    }
+    $('#submit').addEventListener('click', () => {
+      if (!pad.strokes.length) return toast('Add at least one stroke before signing.');
+      submitDrawing();
+    });
     const h = $('#hurry'); if (h) h.addEventListener('click', () => cmd('skip'));
   }
 
@@ -563,6 +591,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
 
   function submitDrawing() {
     if (!S || S.phase !== 'draw' || S.you.submitted || pendingDrawing) return;
+    if (!pad.strokes.length) return;
     if (JSON.stringify(pad.strokes).length > 210000) { toast('Painting is too detailed. Undo some strokes before signing.'); return; }
     pendingDrawing = { round: S.round, submissionId: (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now()), strokes: pad.strokes.slice() };
     keepPending();
@@ -572,7 +601,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   }
 
   function drawn() {
-    const left = S.players.filter(p => p.connected && !p.submitted).length;
+    const left = S.players.filter(p => !p.submitted).length;
     app.innerHTML = `${barHTML(S.you.isMaster ? 'Master' : 'Forger', S.you.isMaster)}
       <div class="body center" style="display:flex">
         <h1>Signed and sealed</h1>
@@ -624,7 +653,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       b.disabled = !auc.sel || !auc.amount || y.score < auc.amount * 100;
       b.textContent = auc.sel ? `Seal ${auc.amount * 100} gns on Lot ${auc.sel}` : 'Choose a painting';
       const preview = $('#stakePreview');
-      if (preview) preview.textContent = !auc.sel || !auc.amount ? 'One confidential selection. No bidding war.' : `Lot ${auc.sel}: genuine +${auc.amount * 100} gns · forgery −${auc.amount * 100} gns.`;
+      const stake = auc.amount * 100;
+      if (preview) preview.textContent = !stake ? 'You can pass without risking any guineas.'
+        : S.round === 1 ? `A ${stake}-guinea bid wins you ${stake} if you’re right. If it’s a forgery, you pay its artist ${stake}.`
+        : auc.sel ? `Lot ${auc.sel} · Genuine +${stake} gns · Forgery −${stake} gns` : 'Choose the painting you think is genuine.';
     };
     app.querySelectorAll('[data-lot-card]').forEach(c => {
       const pickLot = () => { const l = lots[c.dataset.lotCard]; if (!l || l.mine) return; auc.sel = l.letter; buzz(15); refresh(); };
@@ -673,7 +705,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   function bidPlaced() {
     const b = S.you.bid, passed = !!b.pass;
     if (auc.heart === null && S.you.heart) auc.heart = S.you.heart;
-    const waiting = S.players.filter(p => p.connected && p.id !== S.masterId && !p.bid).length;
+    const waiting = S.players.filter(p => p.id !== S.masterId && !p.bid).length;
     app.innerHTML = `${barHTML('Collector')}
       <div class="body" style="display:flex;flex-direction:column;gap:12px">
         <h1>${passed ? 'Auction passed' : 'Sealed bid received'}</h1>
@@ -705,14 +737,32 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   }
 
   function scores() {
-    const r = S.results || { deltas: {} };
-    const d = r.deltas[S.you.id] || 0;
+    const r = S.results || { deltas: {}, lots: [] };
+    const y = S.you, bid = y.bid;
+    const bought = bid && !bid.pass ? r.lots.find(lot => lot.letter === bid.lot) : null;
+    const payment = (r.transfers || []).find(transfer => transfer.from === y.id);
+    const takings = (r.transfers || []).filter(transfer => transfer.to === y.id);
+    const otherLines = [];
+    let outcome = 'No auction decision was recorded.';
+    if (y.isMaster) outcome = r.masterEarned
+      ? `${r.correct} of ${r.totalBids} bids found your painting. You earned ${r.masterEarned} guineas as Master.`
+      : r.totalBids ? `${r.correct} of ${r.totalBids} bids found your painting. A mix of right and wrong bids earns the Master bonus.`
+      : 'Nobody bid this round. No Master bonus was awarded.';
+    else if (bid?.pass) outcome = 'You passed. You didn’t stake any guineas.';
+    else if (bought?.genuine) outcome = `You spotted the genuine Lot ${bought.letter} and won ${bid.amount * 100} guineas.`;
+    else if (payment && bought) outcome = `You paid ${playerById(payment.to).name} ${payment.amount} guineas for the forgery in Lot ${bought.letter}.`;
+    if (!y.submitted) otherLines.push('Your painting was not received before the gallery closed.');
+    if (takings.length) otherLines.push(`Your forgery fooled ${takings.length} ${takings.length === 1 ? 'collector' : 'collectors'} and earned ${takings.reduce((sum, transfer) => sum + transfer.amount, 0)} guineas.`);
+    if (r.heartWinners?.includes(y.lot)) otherLines.push('Your painting won People’s Favourite and earned 100 guineas.');
+    const d = r.deltas[y.id] || 0;
     const ranked = [...S.players].sort((a, b) => b.score - a.score);
     const rank = ranked.findIndex(p => p.score === S.you.score) + 1;
     const tied = ranked.filter(p => p.score === S.you.score).length > 1;
     const last = S.round >= S.totalRounds;
     app.innerHTML = `${barHTML('The ledger')}
       <div class="body center" style="display:flex">
+        <p class="lead">${esc(outcome)}</p>
+        ${otherLines.map(line => `<p class="small">${esc(line)}</p>`).join('')}
         <p class="lead">You are ${tied ? 'joint ' : ''}${ordinal(rank)} of ${ranked.length}</p>
         <p class="big-num">${FF.money(S.you.score)}</p>
         <p class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${FF.signed(d)} this lot</p>
@@ -757,6 +807,13 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
   /* ---------- Clock ---------- */
   function tickUpdate() {
     const sec = FF.secondsLeft();
+    const reconnectSec = Math.max(0, Math.ceil((reconnectUntil - Date.now()) / 1000));
+    const curatorControl = $('#hurry') || $('#closeBids');
+    if (curatorControl) {
+      curatorControl.dataset.label ||= curatorControl.textContent;
+      curatorControl.disabled = Boolean(reconnectSec);
+      curatorControl.textContent = reconnectSec ? `Waiting for reconnect · ${reconnectSec}s` : curatorControl.dataset.label;
+    }
     document.querySelectorAll('[data-clock]').forEach(el => {
       const show = S && ['draw', 'auction'].includes(S.phase);
       el.textContent = show ? sec : '';

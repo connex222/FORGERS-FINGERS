@@ -29,3 +29,17 @@ These checks require **your own Windows PC/TV and phones**. They were **NOT RUN*
 - [ ] **Final awards:** see podium, individual medal art, the genuine paintings and the gallery's Previous/Next/Pause buttons. Ensure nothing is cut off.
 
 **Record any failure** by taking a picture/screenshot and writing which device, browser, game phase and player count it occurred on. Do not deploy until the failures are corrected. **Production restart recovery is separately blocked** until a real durable hosting store is configured and tested.
+
+## Uncoached auction playtest
+
+Run one complete Family match with **three people** and another with **eight**. Let players join and learn from the game. Use one Master turn each and the default painting time for both groups. Record when play starts and ends, and where the room chooses to advance early.
+
+After the first auction, ask players individually which painting was genuine, who fooled them, and where their guineas went. Ask the Master what earned the bonus. Record any screen or wording that caused confusion before explaining the rule.
+
+| Round | Eligible collectors | Passes | No decision | 300-guinea bids | Correct bids | Clues players used or why they passed |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | |
+
+Use the same table for each match. Ask for clues **after** bids are revealed. Record missing decisions separately from deliberate Passes. Note if a player wanted to bid 300 but could not afford it. Compare Passes and 300-guinea bids as a share of eligible collectors across the two groups. If players consistently struggle to distinguish lots, record the titles and catalogue clues involved so they can be reviewed before changing payouts.
+
+In a separate reliability round, drop one phone’s Wi-Fi just before sending a painting, then just before sealing a bid. Check that the Curator sees a brief reconnect countdown. After reconnecting, check that the phone distinguishes an action the gallery received from one that still needs sending. Leave one collector offline through closure and confirm their ledger says no decision was recorded.

@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('./lib/transport');
-const { canAfford, isBidUnit, settle, rankScores } = require('./lib/rules');
+const { canAfford, isBidUnit, settle, rankScores, REVEAL_STEP_MS, REVEAL_TAIL_MS } = require('./lib/rules');
 const STORE = require('./lib/persistence');
 const QR = require('./lib/qr');
 const QRPNG = require('./lib/qr-png');
@@ -27,8 +27,7 @@ const CONFIG = {
   HURRY_MS: Number(process.env.FF_TEST_HURRY_MS || 5000),          // "last strokes" warning when the Head Curator ends painting early
   AUCTION_MS: Number(process.env.FF_TEST_AUCTION_MS || 50000), // server owns sealed-bid deadline
   HEART_FINISH_MS: Number(process.env.FF_TEST_HEART_FINISH_MS || 3000), // brief optional-heart window, never past original auction deadline
-  REVEAL_STEP_MS: 3600,    // verdict, then next painting; keep television reveals brief
-  REVEAL_TAIL_MS: 4500,    // People's Favourite and a clear final beat
+  RECONNECT_GRACE_MS: Number(process.env.FF_TEST_RECONNECT_GRACE_MS || 8000),
   SCORES_AUTO_MS: 20000,   // allow ledger reading without a long idle hold
   VOID_MS: Number(process.env.FF_TEST_VOID_MS || 7000),
   BID_UNIT: 100,
@@ -186,7 +185,8 @@ function setPhase(room, phase, ms) {
   clearTimeout(room.timer);
   room.timer = null;
   room.phase = phase;
-  room.phaseEndsAt = ms ? Date.now() + ms : 0;
+  room.phaseStartedAt = Date.now();
+  room.phaseEndsAt = ms ? room.phaseStartedAt + ms : 0;
   room.quip = pickQuip(room, phase);
 }
 function later(room, ms, fn) {
@@ -217,6 +217,14 @@ function baseState(room) {
       bid: !!(cur && cur.bids[p.id]), // decision complete; sealed bid versus Pass stays private until reveal
     })),
   };
+  if (room.phase === 'lobby') {
+    const roundMs = CONFIG.INTRO_MS + room.settings.drawTime * 1000 + CONFIG.GRACE_MS +
+      CONFIG.AUCTION_MS + 2 * REVEAL_STEP_MS + REVEAL_TAIL_MS + CONFIG.SCORES_AUTO_MS;
+    s.matchEstimateMinutes = Math.ceil(roundMs * connected(room).length * room.settings.laps / 60000);
+  }
+  if (room.phase === 'draw' || room.phase === 'auction') {
+    s.reconnectGraceMs = reconnectGraceLeft(room);
+  }
   if (cur) {
     s.masterId = cur.masterId;
     s.catalogue = cur.entry.cat;
@@ -398,8 +406,8 @@ function finishAuctionDecisions(room) {
 function endAuction(room) {
   if (room.phase !== 'auction') return;
   computeResults(room);
-  const steps = room.cur.lots.length;
-  const ms = steps * CONFIG.REVEAL_STEP_MS + CONFIG.REVEAL_TAIL_MS;
+  const { spotlights, stepMs, tailMs } = room.cur.results;
+  const ms = spotlights.length * stepMs + tailMs;
   setPhase(room, 'reveal', ms);
   later(room, ms, () => showScores(room));
   sendLots(room, 'tv');
@@ -451,9 +459,14 @@ function backToLobby(room) {
   sync(room);
 }
 
-function checkProgress(room) {
-  if (room.phase === 'draw' && allDrawn(room)) endDraw(room);
-  else if (room.phase === 'auction' && allBid(room)) endAuction(room);
+function reconnectGraceLeft(room) {
+  const now = Date.now();
+  const waiting = room.players.filter(p => !p.connected && (room.phase === 'draw'
+    ? !room.cur.drawings[p.id]
+    : p.id !== room.cur.masterId && !room.cur.bids[p.id]));
+  const until = Math.max(0, ...waiting.map(p =>
+    Math.max(p.disconnectedAt || 0, room.phaseStartedAt) + CONFIG.RECONNECT_GRACE_MS));
+  return Math.max(0, Math.min(until, room.phaseEndsAt) - now);
 }
 
 function reassignVip(room) {
@@ -482,11 +495,14 @@ function command(room, cmd, replyTo) {
       else if (room.phase === 'scores' || room.phase === 'void') nextRound(room);
       else if (room.phase === 'final') backToLobby(room);
       break;
-    case 'skip':
+    case 'skip': {
+      const grace = ['draw', 'auction'].includes(room.phase) ? reconnectGraceLeft(room) : 0;
+      if (grace) return toast(`Give reconnecting players ${Math.ceil(grace / 1000)} more seconds.`);
       if (room.phase === 'draw') hurryDraw(room);
       else if (room.phase === 'auction') endAuction(room);
       else if (room.phase === 'intro') beginDraw(room);
       break;
+    }
     case 'lobby':
       if (room.phase !== 'lobby') backToLobby(room);
       break;
@@ -497,7 +513,7 @@ function command(room, cmd, replyTo) {
 function bindPlayer(ws, room, p, freshToken) {
   if (p.dropTimer) { clearTimeout(p.dropTimer); p.dropTimer = null; }
   const old = p.ws;
-  p.ws = ws; p.connected = true;
+  p.ws = ws; p.connected = true; p.disconnectedAt = null;
   ws._room = room.code; ws._pid = p.id; ws._role = 'player';
   if (old && old !== ws) { old._role = 'revoked'; try { old.close(4000, 'replaced'); } catch { /* ignore */ } }
   reassignVip(room);
@@ -674,7 +690,7 @@ function onClose(ws) {
   if (ws._role === 'tv') { if (room.tv === ws) { room.tv = null; sync(room); } return; }
   const p = getPlayer(room, ws._pid);
   if (!p || p.ws !== ws) return;
-  p.connected = false; p.ws = null;
+  p.connected = false; p.ws = null; p.disconnectedAt = Date.now();
   if (p.isVip) reassignVip(room);
   if (room.phase === 'lobby') {
     p.dropTimer = setTimeout(() => {
@@ -683,7 +699,7 @@ function onClose(ws) {
       reassignVip(room); sync(room);
     }, CONFIG.LOBBY_DROP_MS);
     p.dropTimer.unref();
-  } else checkProgress(room);
+  }
   sync(room);
 }
 
@@ -691,7 +707,7 @@ function onClose(ws) {
 function recoverRoom(raw) {
   if (Date.now() - raw.lastActive > CONFIG.ROOM_IDLE_MS) { STORE.remove(raw.code); return; }
   const room = {
-    ...raw, tv: null, timer: null, epoch: 0,
+    ...raw, tv: null, timer: null, epoch: 0, phaseStartedAt: Date.now(),
     used: { family: new Set(raw.used?.family || []), adult: new Set(raw.used?.adult || []) },
     players: raw.players.map(p => ({ ...p, connected: false, ws: null, dropTimer: null })),
   };
