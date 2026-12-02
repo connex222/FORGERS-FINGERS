@@ -312,9 +312,12 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
     if (rejoining) {
       rejoining = false;
       if (s.phase === 'draw') toast(s.you.submitted ? 'Painting received by the gallery.' : pendingDrawing ? 'Sending your saved painting again…' : 'Painting still open. You can keep drawing.');
-      if (s.phase === 'auction' && !s.you.isMaster) toast(s.you.bid
-        ? (s.you.bid.pass ? 'Your Pass was received.' : 'Your sealed bid was received.')
-        : 'No auction decision received. You can still bid or pass.');
+      if (s.phase === 'auction' && !s.you.isMaster) {
+        key = ''; // Restore controls if a pending send never reached the gallery.
+        toast(s.you.bid
+          ? (s.you.bid.pass ? 'Your Pass was received.' : 'Your sealed bid was received.')
+          : 'No auction decision received. You can still bid or pass.');
+      }
     }
     FF.setTimeLeft(s.timeLeft);
     document.body.classList.toggle('after', s.settings.deck === 'adult');
