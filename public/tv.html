@@ -328,7 +328,7 @@ body.after #badge { display: flex; }
   const PHASE_MS = { intro: 6000, auction: 50000, scores: 30000, void: 7000 };
 
   let S = null, viewKey = '', lots = {}, lotList = [], lotsRound = -1;
-  let revealStart = 0, revealShown = '', galleryIdx = 0, galleryTimer = null, galleryPaused = false, lastTickSec = -1;
+  let reconnectUntil = 0, revealStart = 0, revealShown = '', galleryIdx = 0, galleryTimer = null, galleryPaused = false, lastTickSec = -1;
   let saved = null;
   const seen = new Set();
   try { saved = JSON.parse(sessionStorage.getItem('ff-tv') || 'null'); } catch { saved = null; }
@@ -459,6 +459,7 @@ body.after #badge { display: flex; }
   function onState(s) {
     const prev = S ? S.phase : '';
     S = s;
+    reconnectUntil = Date.now() + (s.reconnectGraceMs || 0);
     FF.setTimeLeft(s.timeLeft);
     document.body.classList.toggle('after', isAdult());
     document.body.dataset.phase = s.phase;
@@ -484,8 +485,17 @@ body.after #badge { display: flex; }
     $('#quip').innerHTML = S.quip ? `<span class="who">Lord Gavelby, auctioneer</span>${esc(S.quip)}` : '';
     const c = CTL[S.phase];
     $('#ctl').hidden = !c;
-    if (c) { $('#ctl').textContent = c[0]; $('#ctl').dataset.cmd = c[1];
-      $('#ctl').disabled = S.phase === 'lobby' && (S.players.filter(p => p.connected).length < S.min || (isAdult() && !S.adultConfirmed)); }
+    if (c) updateCuratorControl();
+  }
+
+  function updateCuratorControl() {
+    const control = $('#ctl'), c = CTL[S.phase];
+    if (!c) return;
+    const grace = Math.max(0, Math.ceil((reconnectUntil - Date.now()) / 1000));
+    control.textContent = grace ? `Waiting for reconnect · ${grace}s` : c[0];
+    control.dataset.cmd = c[1];
+    control.disabled = Boolean(grace) || (S.phase === 'lobby' &&
+      (S.players.filter(p => p.connected).length < S.min || (isAdult() && !S.adultConfirmed)));
   }
 
   function build() {
@@ -540,7 +550,7 @@ body.after #badge { display: flex; }
         </div>
         <div class="join-bottomline">
           <span class="collection ${isAdult() ? 'after' : ''}">${isAdult() ? 'After Hours · 18+' : 'Family collection'}</span>
-          <span>${S.settings.drawTime}s to paint &nbsp;·&nbsp; ${S.settings.laps === 1 ? 'One round as Master each' : 'Two Master rounds each'}</span>
+          <span>${S.settings.drawTime}s to paint &nbsp;·&nbsp; ${S.settings.laps === 1 ? 'One round as Master each' : 'Two Master rounds each'}${live >= S.min ? ` · About ${S.matchEstimateMinutes} min` : ''}</span>
         </div>
         <p class="join-instructions">The Master paints the truth. Everyone else forges a lie. Bid, bluff and collect guineas.</p>
       </div>
@@ -629,6 +639,8 @@ body.after #badge { display: flex; }
   /* ---------- Reveal: original gilt frame with honest, itemised transfers ---------- */
   function revealOrder() {
     const r = S.results;
+    if (r.spotlights) return r.spotlights.map(letter => r.lots.find(lot => lot.letter === letter));
+    // Rooms saved during a reveal use the original sequence and deadline.
     const forg = r.lots.filter(l => !l.genuine).sort((a, b) => a.buyers.length - b.buyers.length);
     return forg.concat(r.lots.filter(l => l.genuine));
   }
@@ -645,7 +657,8 @@ body.after #badge { display: flex; }
     const r = S.results, order = revealOrder();
     const elapsed = Math.max(0, Date.now() - revealStart);
     const step = Math.floor(elapsed / r.stepMs);
-    const sub = (elapsed % r.stepMs) > Math.min(r.stepMs - 950, Math.max(1650, Math.floor(r.stepMs * 0.62))) ? 1 : 0;
+    const suspense = r.spotlights ? Math.min(1000, r.stepMs / 3) : Math.floor(r.stepMs * 0.62);
+    const sub = elapsed % r.stepMs >= suspense ? 1 : 0;
     const key = step >= order.length ? 'tail' : `${step}:${sub}`;
     if (key === revealShown) return;
     revealShown = key;
@@ -673,7 +686,7 @@ body.after #badge { display: flex; }
         ${ledger ? `<ul class="v-transfers" aria-label="Actual guinea transfers">${ledger}</ul>` : '<p class="v-note">A forgery with no buyers earns nothing.</p>'}`;
     } else {
       const explanations = {
-        perfect: `Some, but not all, bidders found the genuine work. ${esc(owner.name)} earns ${FF.money(r.masterEarned)} as Master.`,
+        perfect: `${r.correct} of ${r.totalBids} bids found the genuine work. ${esc(owner.name)} earns ${FF.money(r.masterEarned)} as Master.`,
         obvious: `Every real bid found the genuine work. No Master bonus this time.`,
         obscure: `No real bid found the genuine work. No Master bonus this time.`,
         nobids: 'Nobody bid. No Master bonus is awarded.',
@@ -720,9 +733,15 @@ body.after #badge { display: flex; }
     const ranked = FF.roundLedger(S.players, r);
     const last = S.round >= S.totalRounds;
     const makeItem = (label, value) => value ? `<span class="ledger-chip ${value < 0 ? 'cost' : 'gain'}">${label} <b>${FF.signed(value)}</b></span>` : '';
+    const hasGallery = r.lots.length && lotsRound === S.round;
     view.innerHTML = `<section class="scores scores-b">
       <header class="ledger-head"><div><p class="ledger-eyebrow">Lot ${S.round} of ${S.totalRounds}</p><h2>The Guinea Ledger</h2></div>
-        <p class="ledger-guide">Every change comes from the settled auction. Amounts are guineas, not bid units.</p></header>
+        <p class="ledger-guide">“${esc(S.title || '')}”</p></header>
+      <div class="auction-summary${hasGallery ? ' with-gallery' : ''}">
+      ${hasGallery ? `<div class="summary-gallery" aria-label="All auction paintings">${r.lots.map(lot => `
+        <div class="summary-lot">${frameHTML(lot.letter, lot.genuine ? 'genuine' : '')}
+          <p>${esc(player(lot.ownerId).name)} · ${lot.genuine ? 'Genuine' : 'Forgery'}${r.heartWinners.includes(lot.letter) ? ' · ♥ Favourite' : ''}</p>
+        </div>`).join('')}</div>` : ''}
       <div class="ledger" data-count="${ranked.length}">${ranked.map((entry, i) => {
         const p = entry.player, b = entry.breakdown, d = entry.delta;
         const lines = [makeItem('Correct bid', b.genuine), makeItem('Forgery takings', b.forgeryIn),
@@ -737,8 +756,9 @@ body.after #badge { display: flex; }
           <div class="ledger-detail"><span class="ledger-before">Before: ${FF.money(entry.before)}</span>${lines || '<span class="ledger-zero">No guinea change this round</span>'}
             ${entry.consistent ? '' : '<strong class="ledger-alert">Ledger discrepancy — check server settlement</strong>'}</div>
         </div>`;
-      }).join('')}</div><p class="next">${last ? 'The final reckoning' : 'Next lot'} in <span data-timer></span> seconds.</p>
+      }).join('')}</div></div><p class="next">${last ? 'The final reckoning' : 'Next lot'} in <span data-timer></span> seconds.</p>
     </section>`;
+    if (hasGallery) FF.paintAll(view, lots);
   }
 
   /* ---------- Void ---------- */
@@ -840,6 +860,7 @@ body.after #badge { display: flex; }
   setInterval(() => {
     if (!S) return;
     const sec = FF.secondsLeft();
+    if (['draw', 'auction'].includes(S.phase)) updateCuratorControl();
     document.querySelectorAll('[data-timer]').forEach(el => { el.textContent = sec; });
     const ring = document.querySelector('[data-timer-ring]');
     if (ring) {
