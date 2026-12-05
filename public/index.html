@@ -108,6 +108,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
 .prompt.master .k { color: inherit; opacity: .85; }
 .easel { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px; }
 .canvas-box { position: relative; border-radius: 4px; box-shadow: 0 0 0 4px var(--sel), 0 8px 20px rgba(0,0,0,.35); background: #F3EAD7; }
+.practice-choices { display:grid; gap:8px; padding:10px; }
+.practice-choices label { display:flex; align-items:center; gap:8px; min-height:44px; touch-action:manipulation; }
+.tools button { touch-action:manipulation; }
+.tools #undo { min-width:44px; }
 .canvas-box canvas { width: 100%; height: 100%; display: block; touch-action: none; border-radius: 4px; }
 .tools { flex: none; padding: 8px 10px calc(8px + var(--safe-b)); background: var(--panel); border-top: 2px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
 .palette { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
@@ -347,7 +351,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
     }
   }
 
+  let practice = null;
   function render() {
+    if (practice && !joined) return;
+    practice = null;
     document.body.classList.toggle('join-view', !S || !joined);
     const k = keyFor();
     if (k === key) { tickUpdate(); return; }
@@ -383,6 +390,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       <p class="err" id="joinErr"></p>
     </div>
     <div class="foot"><button class="btn" id="joinBtn">Enter the Gallery</button>
+      <button class="btn ghost" id="practiceBtn">Try a practice doodle and bid</button>
       <a class="join-tv-link" href="/tv">Hosting the game? Open the TV gallery</a></div>`;
     const code = $('#code'), name = $('#name');
     code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4); });
@@ -394,6 +402,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       if (!sock.send({ t: 'join', code: c, name: n })) showError('Still connecting. Try again in a moment.');
     };
     $('#joinBtn').addEventListener('click', go);
+    $('#practiceBtn').addEventListener('click', () => startPractice(code.value, name.value));
     name.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
     if (!code.value) code.focus();
   }
@@ -469,20 +478,74 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
 
   function draw() { if (S.you.submitted) drawn(); else paintScreen(); }
 
-  function paintScreen() {
-    const y = S.you;
-    if (pad.round !== padId()) {
-      pad.round = padId(); pad.color = 1; pad.size = 1;
-      try { pad.strokes = JSON.parse(sessionStorage.getItem(draftKey()) || '[]'); } catch { pad.strokes = []; }
+  function startPractice(code, name) {
+    practice = { code, name };
+    document.body.classList.remove('join-view');
+    document.body.dataset.phase = 'draw';
+    paintScreen(true);
+  }
+
+  function endPractice() {
+    const { code, name } = practice;
+    practice = null;
+    pad.round = -1;
+    delete document.body.dataset.phase;
+    key = '';
+    render();
+    if (!joined) {
+      $('#code').value = code;
+      $('#name').value = name;
+      $('#practiceBtn').focus();
+    }
+  }
+
+  function practiceBid() {
+    document.body.dataset.phase = 'practice-bid';
+    app.innerHTML = `<div class="body">
+      <h1>Seal a practice bid</h1>
+      <p class="lead">The genuine title is <strong>A cat in a crown</strong>. Which lot fits it?</p>
+      <fieldset class="practice-choices"><legend>Choose a lot</legend>
+        <label><input type="radio" name="practice-lot" value="A"> Lot A · A cat wearing a top hat</label>
+        <label><input type="radio" name="practice-lot" value="B"> Lot B · A cat wearing a crown</label>
+      </fieldset>
+      <fieldset class="practice-choices"><legend>Choose your stake</legend>
+        ${[100, 200, 300].map(amount => `<label><input type="radio" name="practice-stake" value="${amount}" ${amount === 100 ? 'checked' : ''}> ${amount} guineas</label>`).join('')}
+      </fieldset>
+      <p>In a live auction, a genuine bid wins your stake. A wrong bid pays your stake to the forger. Other players see your decision at the reveal.</p>
+      <button class="btn" id="practiceSeal" disabled>Seal practice bid</button>
+      <p id="practiceResult" class="lead" role="status"></p>
+      <button class="btn ghost" id="endPractice">Back to the gallery join</button>
+    </div>`;
+    const seal = $('#practiceSeal');
+    app.querySelectorAll('[name="practice-lot"]').forEach(lot => lot.addEventListener('change', () => { seal.disabled = false; }));
+    seal.addEventListener('click', () => {
+      const lot = app.querySelector('[name="practice-lot"]:checked').value;
+      const stake = app.querySelector('[name="practice-stake"]:checked').value;
+      $('#practiceResult').textContent = lot === 'B'
+        ? `Genuine! In a live round you’d gain ${stake} guineas. Practice costs nothing.`
+        : `Forgery! In a live round you’d pay ${stake} guineas to the forger. Practice costs nothing.`;
+      app.querySelectorAll('fieldset input').forEach(input => { input.disabled = true; });
+      seal.disabled = true;
+    });
+    $('#endPractice').addEventListener('click', endPractice);
+  }
+
+  function paintScreen(isPractice = false) {
+    const y = isPractice ? null : S.you;
+    const round = isPractice ? 'practice' : padId();
+    if (pad.round !== round) {
+      pad.round = round; pad.color = 1; pad.size = 1;
+      try { pad.strokes = isPractice ? [] : JSON.parse(sessionStorage.getItem(draftKey()) || '[]'); } catch { pad.strokes = []; }
       pad.total = pad.strokes.reduce((n, s) => n + (s.p ? s.p.length : 0), 0);
     }
     pad.cur = null; pad.active = null;
     app.innerHTML = `<header class="paint-masthead">
         <img src="/assets/logo.png" alt="Forgers Finger">
-        <span class="lot-marker">Lot ${S.round} / ${S.totalRounds}</span>
-        <button type="button" id="drawHelp" aria-label="How to Play">Help</button>
+        <span class="lot-marker">${isPractice ? 'Practice' : `Lot ${S.round} / ${S.totalRounds}`}</span>
+        <button type="button" id="drawHelp" aria-label="${isPractice ? 'Exit practice' : 'How to Play'}">${isPractice ? 'Exit' : 'Help'}</button>
       </header>
-      <div class="paint-prompt ${y.isMaster ? 'master' : ''}">
+      ${isPractice ? `<div class="paint-prompt"><p class="k">Try a brush, then undo or change colour. This doodle is unscored.</p>
+        <p class="v">Doodle a hat for a cat</p></div>` : `<div class="paint-prompt ${y.isMaster ? 'master' : ''}">
         <p class="k">${S.round === 1
           ? (y.isMaster ? 'Paint this secret title. Leave a clue some collectors will spot.' : 'Use this clue to make a forgery that could pass for the genuine painting.')
           : (y.isMaster ? 'The true title — for the Master’s eyes only' : 'The catalogue entry — for your forgery')}</p>
@@ -490,7 +553,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       </div>
       <div class="paint-identity"><div class="artist">${FF.avatar(y.avatar, y.name)}
         <span class="name">${esc(y.name)} · ${y.isMaster ? 'Master' : 'Forger'}</span></div>
-        <span class="clock" data-clock aria-label="Time remaining"></span></div>
+        <span class="clock" data-clock aria-label="Time remaining"></span></div>`}
       <div class="easel" id="easel"><div class="canvas-box" id="box"><canvas id="cv" aria-label="Your painting"></canvas></div></div>
       <div class="tools">
         <div class="palette">${FF.PALETTE.map((c, i) => `<button class="sw ${i === 0 ? 'rubber' : ''}" data-col="${i}" style="background:${c}"
@@ -502,12 +565,12 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
           <button class="tool" id="wash" title="Fill the whole canvas with the chosen colour">Wash</button>
           <button class="tool warn" id="clear">Clear</button>
         </div>
-        <button class="btn" id="submit">Sign and submit</button>
-        <p class="paint-receipt" role="status">Your painting stays on this device until the gallery confirms receipt.</p>
-        ${isVip() ? `<button class="btn quiet" id="hurry">Head Curator: give everyone 5 seconds</button>` : ''}
+        <button class="btn" id="submit">${isPractice ? 'Try a practice bid' : 'Sign and submit'}</button>
+        ${isPractice ? '' : `<p class="paint-receipt" role="status">Your painting stays on this device until the gallery confirms receipt.</p>`}
+        ${!isPractice && isVip() ? `<button class="btn quiet" id="hurry">Head Curator: give everyone 5 seconds</button>` : ''}
       </div>`;
-    $('#drawHelp').addEventListener('click', FF.showRules);
-    setupCanvas();
+    $('#drawHelp').addEventListener('click', isPractice ? endPractice : FF.showRules);
+    setupCanvas(isPractice);
     app.querySelectorAll('[data-col]').forEach(b => b.addEventListener('click', () => {
       pad.color = Number(b.dataset.col);
       app.querySelectorAll('[data-col]').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -523,18 +586,19 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Sure?'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Clear'; }, 2500); return; }
       pad.strokes = []; pad.total = 0; repaint(); saveDraft(); delete b.dataset.sure; b.textContent = 'Clear';
     });
-    if (pendingDrawing) {
+    if (!isPractice && pendingDrawing) {
       $('#submit').disabled = true;
       $('#submit').textContent = 'Waiting for receipt…';
     }
     $('#submit').addEventListener('click', () => {
       if (!pad.strokes.length) return toast('Add at least one stroke before signing.');
-      submitDrawing();
+      if (isPractice) practiceBid();
+      else submitDrawing();
     });
     const h = $('#hurry'); if (h) h.addEventListener('click', () => cmd('skip'));
   }
 
-  function setupCanvas() {
+  function setupCanvas(isPractice) {
     const easel = $('#easel'), box = $('#box'), cv = $('#cv');
     const size = () => {
       const w = Math.min(easel.clientWidth - 16, (easel.clientHeight - 16) * 0.75);
@@ -557,7 +621,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
       c.beginPath(); c.moveTo(x0 * W / 1000, y0 * H / 1000); c.lineTo(x1 * W / 1000, y1 * H / 1000); c.stroke();
     };
     cv.addEventListener('pointerdown', e => {
-      if (pad.active !== null || S.phase !== 'draw' || S.you.submitted) return;
+      if (pad.active !== null || (!isPractice && (S.phase !== 'draw' || S.you.submitted))) return;
       if (pad.total > 56000) { toast('This canvas is full. Time to sign it.'); return; }
       e.preventDefault();
       cv.setPointerCapture(e.pointerId);
@@ -588,9 +652,10 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
     };
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', end);
+    cv.addEventListener('lostpointercapture', end);
   }
   function repaint() { const cv = $('#cv'); if (cv) FF.paint(cv, pad.strokes); }
-  function saveDraft() { try { sessionStorage.setItem(draftKey(), JSON.stringify(pad.strokes)); } catch { /* full: ignore */ } }
+  function saveDraft() { if (practice) return; try { sessionStorage.setItem(draftKey(), JSON.stringify(pad.strokes)); } catch { /* full: ignore */ } }
 
   function submitDrawing() {
     if (!S || S.phase !== 'draw' || S.you.submitted || pendingDrawing) return;
@@ -832,7 +897,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
     }
   }
   setInterval(() => {
-    if (!S) return;
+    if (!S || practice) return;
     tickUpdate();
     // Auto-submit whatever is on the canvas when time runs out
     if (S.phase === 'draw' && S.you && !S.you.submitted && !pendingDrawing && FF.deadline && Date.now() >= FF.deadline) submitDrawing();
