@@ -1,3 +1,16 @@
+## 5 December 2026 — Security and abuse fixes
+
+- **Crash fixes:** three ways for a stranger to crash the server, and end every live game, are closed: a web address containing a hidden NUL character, a connection that is reset right after being refused, and a stream of empty message pieces that used up all the server's memory.
+- **Gallery limits:** one internet address can have at most 3 galleries open, and the server holds at most 500.
+- **Connection limit:** at most 20 connections from one internet address. Home-network and local addresses are never limited, so a whole family on one Wi-Fi is fine.
+- **Code guessing:** after 30 wrong gallery codes or saved-session tokens in a minute, that address must wait a minute.
+- **Flooding:** a connection that keeps sending too many messages, or more than 120 network frames a second, is closed. A phone that stops reading is dropped instead of using more and more memory.
+- **Speed:** incoming messages are joined only once complete, so messages sent in tiny pieces no longer stall the server. QR images are cached and limited to 60 a minute per address. Room saves (when saving is switched on) happen at most once a second per gallery.
+- **Hang-ups:** the server now notices straight away when a phone disconnects, instead of up to a minute later.
+- **Fair play:** passing now makes the same TV sound as bidding, so the room cannot hear who passed.
+- **Names:** invisible characters (such as right-to-left overrides) are removed from player names; emoji are kept.
+- CI pinned to Ubuntu 24.04. 14 new tests in `tests/abuse-limits-20261205.test.js`. Rules, scoring, decks and artwork are unchanged; still zero npm dependencies.
+
 ## 1.1.5-stage6e — Gallery entrance correction, 5 November 2026
 - Homepage on desktop now enters the TV gallery (`/tv`); phone and `?code=` joins remain phone controllers.
 - Built-in dependency-free PNG QR route with SVG fallback; tested scan decode and live server HTTP response.
