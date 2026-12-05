@@ -13,6 +13,7 @@ const STORE = require('./lib/persistence');
 const QR = require('./lib/qr');
 const QRPNG = require('./lib/qr-png');
 const DECKS = require('./decks');
+const { clientIp, isLocalAddress, makeBudget, safeSend } = require('./lib/abuse');
 
 const PORT = Number(process.env.PORT || 3000);
 let shuttingDown = false;
@@ -41,6 +42,14 @@ const CONFIG = {
   ROOM_IDLE_MS: Number(process.env.FF_TEST_ROOM_IDLE_MS || (20 * 60 * 1000)),
   DRAW_TIMES: [60, 90, 120],
   LAPS: [1, 2],
+  // Abuse limits. Home-network and loopback addresses are exempt from the per-address ones.
+  MAX_ROOMS: 500,
+  MAX_ROOMS_PER_IP: 3,
+  MAX_CONN_PER_IP: 20,
+  BAD_LOOKUPS_PER_MIN: 30,
+  RATE_STRIKES_BEFORE_KICK: 200,
+  MAX_BUFFERED_BYTES: 8 * 1024 * 1024,   // a TV receiving eight full paintings needs about 2 MB
+  SAVE_EVERY_MS: 1000,
 };
 const LETTERS = 'ABCDEFGH';
 
@@ -54,29 +63,46 @@ const MIME = {
 };
 
 /* ---------------- Static file server ---------------- */
+// QR images are cached, and each public address may ask for 60 a minute (building a PNG costs a few ms of CPU).
+const qrCache = new Map();
+const qrBudget = makeBudget(60);
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
 const server = http.createServer((req, res) => {
+  try { serveHttp(req, res); } catch {
+    if (!res.headersSent) { res.writeHead(400, { 'Content-Type': 'text/plain' }); res.end('Bad request'); } else res.destroy();
+  }
+});
+function serveHttp(req, res) {
   if (shuttingDown) { res.writeHead(503, { 'Content-Type':'text/plain', 'Retry-After':'2' }); return res.end('Server restarting'); }
   for (const [name, value] of Object.entries(HEADERS)) res.setHeader(name, value);
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end('Method not allowed'); }
   let urlPath;
   try { urlPath = decodeURIComponent(new URL(req.url, 'http://local').pathname); }
   catch { res.writeHead(400); return res.end('Bad request'); }
+  if (urlPath.includes('\0')) { res.writeHead(400); return res.end('Bad request'); }
 
   if (urlPath === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('ok'); }
   if (urlPath === '/qr' || urlPath === '/qr.png') {
     const code = new URL(req.url, 'http://local').searchParams.get('code');
     const host = req.headers.host || '';
     if (!validCode(code) || !/^[A-Za-z0-9.\-:\[\]]{1,160}$/.test(host)) { res.writeHead(400); return res.end('Invalid QR request'); }
+    const ip = clientIp(req);
+    if (!isLocalAddress(ip) && !qrBudget(ip)) { res.writeHead(429, { 'Retry-After': '60' }); return res.end('Too many requests'); }
     try {
       const scheme = (req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') ? 'https' : 'http';
       const joinLink = `${scheme}://${host}/?code=${code}`;
       const usePng = urlPath === '/qr.png';
-      const content = usePng ? QRPNG.png(joinLink) : QR.svg(joinLink);
+      const cacheKey = (usePng ? 'png ' : 'svg ') + joinLink;
+      let content = qrCache.get(cacheKey);
+      if (!content) {
+        content = usePng ? QRPNG.png(joinLink) : QR.svg(joinLink);
+        if (qrCache.size >= 256) qrCache.clear();
+        qrCache.set(cacheKey, content);
+      }
       res.writeHead(200, { 'Content-Type': usePng ? 'image/png' : 'image/svg+xml', 'Content-Length': content.length, 'Cache-Control': 'no-store' }); return res.end(content);
     } catch { res.writeHead(400); return res.end('QR could not be generated'); }
   }
@@ -95,9 +121,9 @@ const server = http.createServer((req, res) => {
       'Content-Length': stat.size,
       'Cache-Control': urlPath.startsWith('/assets/') ? 'public, max-age=604800' : 'no-store',
     });
-    fs.createReadStream(filePath).pipe(res);
+    fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res);
   });
-});
+}
 
 /* ---------------- Helpers ---------------- */
 const rooms = new Map();
@@ -116,20 +142,27 @@ const validCode = code => typeof code === 'string' && /^[A-HJ-NP-Z]{4}$/.test(co
 const fail = (ws, code, msg) => send(ws, { t: 'error', code, msg });
 
 function makeCode() {
-  let c;
-  do { c = Array.from({ length: 4 }, () => CODE_CHARS[rnd(CODE_CHARS.length)]).join(''); }
-  while (rooms.has(c));
-  return c;
+  for (let tries = 0; tries < 50; tries++) {
+    const c = Array.from({ length: 4 }, () => CODE_CHARS[rnd(CODE_CHARS.length)]).join('');
+    if (!rooms.has(c)) return c;
+  }
+  return null;
 }
 function shuffle(a) {
   for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
 function send(ws, obj) {
-  if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch { /* ignore */ } }
+  if (ws && ws.readyState === 1) safeSend(ws, JSON.stringify(obj), CONFIG.MAX_BUFFERED_BYTES);
+}
+// Invisible format characters (right-to-left overrides, zero-width spaces and so on) are removed,
+// except a zero-width joiner inside an emoji sequence.
+const HIDDEN = /[\p{Cf}\p{Co}\p{Cn}]/gu;
+function stripHidden(s) {
+  return s.replace(HIDDEN, (ch, i, all) => ch === '\u200d' && /\p{Extended_Pictographic}\uFE0F?$/u.test(all.slice(Math.max(0, i - 3), i)) && /^\p{Extended_Pictographic}/u.test(all.slice(i + 1, i + 3)) ? ch : '');
 }
 function cleanName(raw) {
-  return String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
+  return stripHidden(String(raw || '')).replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
 }
 function cleanStrokes(raw) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 800) return null;
@@ -166,8 +199,11 @@ function pickQuip(room, phase) {
 
 /* ---------------- Rooms ---------------- */
 function createRoom() {
+  if (rooms.size >= CONFIG.MAX_ROOMS) return null;
+  const code = makeCode();
+  if (!code) return null;
   const room = {
-    code: makeCode(), tvTokenHash: null, tv: null,
+    code, tvTokenHash: null, tv: null,
     players: [],
     settings: { deck: 'family', drawTime: 90, laps: 1 },
     adultConfirmed: false,
@@ -256,9 +292,21 @@ function stateFor(room, p, base) {
   return s;
 }
 
+// Saving encrypts and writes the whole room, so it happens at most once a second per room;
+// a pending save is flushed a second later, and shutdown saves every room anyway.
+function saveRoom(room) {
+  if (!STORE.enabled) return;
+  const now = Date.now(), wait = (room.savedAt || 0) + CONFIG.SAVE_EVERY_MS - now;
+  if (wait > 0) {
+    if (!room.saveTimer) { room.saveTimer = setTimeout(() => { room.saveTimer = null; if (rooms.get(room.code) === room) saveRoom(room); }, wait); room.saveTimer.unref(); }
+    return;
+  }
+  room.savedAt = now;
+  try { STORE.save(room); } catch (error) { console.error('FORGERS FINGER: gallery save failed:', error.message); }
+}
 function sync(room) {
   room.lastActive = Date.now();
-  STORE.save(room);
+  saveRoom(room);
   const base = baseState(room);
   send(room.tv, base);
   for (const p of room.players) if (p.connected) send(p.ws, stateFor(room, p, base));
@@ -523,16 +571,24 @@ function bindPlayer(ws, room, p, freshToken) {
   if (room.cur && room.cur.lots.length && ['auction', 'reveal', 'scores'].includes(room.phase)) sendLots(room, p);
   if (room.cur && room.cur.drawings[p.id]) send(ws, { t: 'drawing_received', round: room.round, submissionId: room.cur.drawingIds?.[p.id] });
 }
+// Wrong codes and saved-session tokens are budgeted per address so live galleries cannot be found by guessing.
+const badLookups = makeBudget(CONFIG.BAD_LOOKUPS_PER_MIN);
+const lookupBlocked = ws => !ws._local && badLookups.blocked(ws._ip);
+const noteBadLookup = ws => { if (!ws._local) badLookups(ws._ip); };
+const slowDown = ws => fail(ws, 'slow_down', 'Too many wrong codes. Wait a minute and try again.');
 function onJoin(ws, msg) {
   if (ws._role) return fail(ws, 'bound', 'This connection is already assigned.');
   const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
   if (!validCode(code)) return fail(ws, 'code', 'Enter the four-letter gallery code.');
+  if (lookupBlocked(ws)) return slowDown(ws);
   const room = rooms.get(code);
-  if (!room) return fail(ws, 'noroom', 'No gallery with that code. Check the code on the TV.');
+  if (!room) { noteBadLookup(ws); return fail(ws, 'noroom', 'No gallery with that code. Check the code on the TV.'); }
   if (msg.pid !== undefined || msg.resumeToken !== undefined) {
     const existing = typeof msg.pid === 'string' ? getPlayer(room, msg.pid) : null;
-    if (!existing || !checkToken(msg.resumeToken, existing.tokenHash))
+    if (!existing || !checkToken(msg.resumeToken, existing.tokenHash)) {
+      noteBadLookup(ws);
       return fail(ws, 'resume_denied', 'Saved session not recognised. To join afresh, enter a name while the gallery is in the lobby.');
+    }
     return bindPlayer(ws, room, existing);
   }
   if (room.phase !== 'lobby') return fail(ws, 'started', 'This game has already started. Wait for the next one.');
@@ -562,12 +618,20 @@ function onTv(ws, msg) {
   let room, token;
   if (msg.t === 'tv_resume') {
     const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
+    if (lookupBlocked(ws)) return slowDown(ws);
     room = validCode(code) ? rooms.get(code) : null;
-    if (!room || !checkToken(msg.token, room.tvTokenHash))
+    if (!room || !checkToken(msg.token, room.tvTokenHash)) {
+      noteBadLookup(ws);
       return fail(ws, 'tv_resume_denied', 'The gallery cannot be resumed with these TV credentials. No replacement gallery was created.');
+    }
     token = msg.token;
   } else {
-    room = createRoom(); token = makeToken(); room.tvTokenHash = tokenHash(token);
+    if (!ws._local) { let mine = 0; for (const r of rooms.values()) if (r.creatorIp === ws._ip) mine++;
+      if (mine >= CONFIG.MAX_ROOMS_PER_IP) return fail(ws, 'too_many_rooms', 'Too many galleries are open from this network. Close one and try again.'); }
+    room = createRoom();
+    if (!room) return fail(ws, 'server_full', 'The server is full right now. Try again in a few minutes.');
+    room.creatorIp = ws._local ? null : ws._ip;
+    token = makeToken(); room.tvTokenHash = tokenHash(token);
   }
   const old = room.tv;
   room.tv = ws;
@@ -583,7 +647,11 @@ function onMessage(ws, data) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.t !== 'string' || msg.t.length > 40) return fail(ws, 'schema', 'Invalid message.');
   const now = Date.now();
   if (!ws.rate || now - ws.rate.start >= 1000) ws.rate = { start: now, count: 0 };
-  if (++ws.rate.count > CONFIG.MAX_MESSAGES_PER_SECOND) return fail(ws, 'rate', 'Too many messages; slow down.');
+  if (++ws.rate.count > CONFIG.MAX_MESSAGES_PER_SECOND) {
+    ws.rateStrikes = (ws.rateStrikes || 0) + 1;
+    if (ws.rateStrikes >= CONFIG.RATE_STRIKES_BEFORE_KICK) { try { ws.close(4008, 'rate limit'); } catch { /* ignore */ } return; }
+    return fail(ws, 'rate', 'Too many messages; slow down.');
+  }
   if (msg.t === 'ping') return send(ws, { t: 'pong' });
   if (msg.t === 'tv_create' || msg.t === 'tv_resume') return onTv(ws, msg);
   if (msg.t === 'join') return onJoin(ws, msg);
@@ -662,6 +730,7 @@ function onMessage(ws, data) {
         cur.hearts[p.id] = favourite.letter;
       }
       cur.bids[p.id] = { pass: true }; send(ws, { t: 'pass_accepted', round: room.round });
+      send(room.tv, { t: 'sfx', name: 'bid' });   // same sound as a bid, so the room cannot tell who passed
       if (allBid(room)) finishAuctionDecisions(room); else sync(room); break;
     }
     case 'heart': {
@@ -736,9 +805,20 @@ function allowedOrigin(req) {
     return (['http:', 'https:'].includes(u.protocol) && u.host === req.headers.host) || allow.has(u.origin);
   } catch { return false; }
 }
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 262144, verifyClient: allowedOrigin });
-wss.on('connection', ws => {
+const connCount = new Map();
+function allowedClient(req) {
+  if (!allowedOrigin(req)) return false;
+  const ip = clientIp(req);
+  return isLocalAddress(ip) || (connCount.get(ip) || 0) < CONFIG.MAX_CONN_PER_IP;
+}
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 262144, verifyClient: allowedClient });
+wss.on('connection', (ws, req) => {
   if (shuttingDown) { ws.close(1012, 'Server restarting'); return; }
+  ws._ip = clientIp(req); ws._local = isLocalAddress(ws._ip);
+  if (!ws._local) {
+    connCount.set(ws._ip, (connCount.get(ws._ip) || 0) + 1);
+    ws.once('close', () => { const n = (connCount.get(ws._ip) || 1) - 1; if (n <= 0) connCount.delete(ws._ip); else connCount.set(ws._ip, n); });
+  }
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', data => { if (shuttingDown) return; try { onMessage(ws, data); } catch { fail(ws, 'server', 'Action rejected.'); } });
@@ -759,12 +839,13 @@ const sweepTimer = setInterval(() => {
   for (const [code, room] of rooms) {
     const empty = !room.tv && !room.players.some(p => p.connected);
     if (empty && now - room.lastActive > CONFIG.ROOM_IDLE_MS) {
-      clearTimeout(room.timer);
+      clearTimeout(room.timer); clearTimeout(room.saveTimer);
       room.players.forEach(p => clearTimeout(p.dropTimer));
       rooms.delete(code);
       STORE.remove(code);
     }
   }
+  badLookups.sweep(now); qrBudget.sweep(now);
 }, Number(process.env.FF_TEST_CLEAN_INTERVAL_MS || 60000));
 
 function shutdown(signal) {
@@ -778,7 +859,7 @@ function shutdown(signal) {
   // round or reassign the Head Curator due solely to a planned restart.
   let failed = false;
   for (const room of rooms.values()) {
-    clearTimeout(room.timer);
+    clearTimeout(room.timer); clearTimeout(room.saveTimer);
     for (const player of room.players) clearTimeout(player.dropTimer);
     try { STORE.save(room); }
     catch (error) { failed = true; console.error('FORGERS FINGER: gallery checkpoint failed:', error.message); }
@@ -818,6 +899,8 @@ function shutdown(signal) {
     process.exit(1);
   });
 }
+process.on('uncaughtException', error => console.error('FORGERS FINGER: uncaught exception', error));
+process.on('unhandledRejection', error => console.error('FORGERS FINGER: unhandled rejection', error));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
 server.listen(PORT, () => console.log(`Forgers Finger running on port ${server.address().port}`));
