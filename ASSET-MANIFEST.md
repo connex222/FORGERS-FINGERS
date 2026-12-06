@@ -59,11 +59,11 @@ These 14 files were locally **synthesised from newly written musical notes and m
 | Item | Status | Next action |
 |---|---|---|
 | `public/assets/stamp-genuine.png` | **MISSING** | Original text fallback remains; generate matching approved sample before adoption |
-| `public/assets/fonts/display.woff2` | **MISSING** | Keep existing serif fallback; legal font review needed |
-| `public/assets/fonts/body.woff2` | **MISSING** | Keep existing body fallback; legal font review needed |
+| `public/assets/fonts/display.woff2` | **PRESENT** — Playfair Display Regular (SIL Open Font Licence, free to bundle and sell) | Licence in `public/assets/fonts/` |
+| `public/assets/fonts/body.woff2` | **PRESENT** — Alegreya Regular (SIL Open Font Licence, free to bundle and sell) | Licence in `public/assets/fonts/` |
 | Fixed Lord Gavelby Northern voice recording | **NOT PRODUCED** | Browser TTS option is not a recorded/approved actor; see narration brief |
 
-**Licence review:** all new MP3 waveforms and compositions were created procedurally in this batch, and do not embed an external recording, sample library, or synthetic voice output file. Game original artwork licensing remains unverified by possession alone; check rights before commercial release. No font files were bundled.
+**Licence review:** all new MP3 waveforms and compositions were created procedurally in this batch, and do not embed an external recording, sample library, or synthetic voice output file. Game original artwork licensing remains unverified by possession alone; check rights before commercial release. Fonts: Playfair Display and Alegreya are bundled under the SIL Open Font Licence (licence files beside them).
 
 ## Content and protected properties
 
