@@ -94,7 +94,9 @@ function serveHttp(req, res) {
     if (!isLocalAddress(ip) && !qrBudget(ip)) { res.writeHead(429, { 'Retry-After': '60' }); return res.end('Too many requests'); }
     try {
       const scheme = (req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') ? 'https' : 'http';
-      const joinLink = `${scheme}://${host}/?code=${code}`;
+      const joinLink = process.env.PUBLIC_URL
+        ? `${process.env.PUBLIC_URL.replace(/\/+$/, '')}/?code=${code}`
+        : `${scheme}://${host}/?code=${code}`;
       const usePng = urlPath === '/qr.png';
       const cacheKey = (usePng ? 'png ' : 'svg ') + joinLink;
       let content = qrCache.get(cacheKey);
