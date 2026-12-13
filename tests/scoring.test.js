@@ -70,3 +70,17 @@ test('deterministic 3–8 player, 1/2 lap simulated settlements uphold ledger in
   assert.deepEqual(played,Array(n).fill(laps));
  }
 });
+test('reveal spotlights every bought lot, so no settled transfer is skipped',()=>{
+ // Regression: with two different forgeries bought, only the most-fooled one was
+ // spotlighted ("1 of 2", "2 of 2") while the other buyer was still charged.
+ const players=['p0','p1','p2','p3','p4'].map(id=>({id,score:1000,stats:{fooled:0,duped:0,hearts:0,found:0}}));
+ const cur={masterId:'p4',lots:[{ownerId:'p0',letter:'A'},{ownerId:'p1',letter:'B'},{ownerId:'p2',letter:'C'},{ownerId:'p3',letter:'D'},{ownerId:'p4',letter:'E'}],
+  bids:{p0:{lot:'E',amount:3},p1:{lot:'A',amount:2},p2:{lot:'B',amount:1},p3:{pass:true}},hearts:{},results:null};
+ const r=settle({players,cur});
+ assert.deepEqual(r.results.spotlights,['A','B','E']);
+ assert.equal(r.results.transfers.length,2);
+ const revealed=new Set(r.results.spotlights);
+ for(const t of r.results.transfers)assert.ok(revealed.has(r.results.lots.find(l=>l.ownerId===t.to).letter),'every charged lot is revealed');
+ for(const lot of r.results.lots)if(lot.buyers.length)assert.ok(revealed.has(lot.letter),'every bought lot is revealed');
+ assert.ok(!revealed.has('C')&&!revealed.has('D'),'unbought forgeries stay out of the short reveal');
+});
