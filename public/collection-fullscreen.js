@@ -22,6 +22,18 @@
     placementQueued = false;
     const control = document.getElementById('collection-fullscreen-control');
     if (!control) return;
+    // The painting header reserves a slot beside Help, above the clue.
+    if (document.getElementById('drawHelp')) {
+      const strip = document.getElementById('collection-fullscreen-strip');
+      if (strip) strip.style.display = 'none';
+      if (control.parentElement !== document.body) document.body.appendChild(control);
+      control.classList.remove('collection-fullscreen-docked');
+      control.classList.add('collection-fullscreen-compact');
+      Object.assign(control.style, {position:'fixed', visibility:'', left:'auto', bottom:'auto',
+        right:'calc(8px + env(safe-area-inset-right, 0px))', top:'calc(3px + env(safe-area-inset-top, 0px))'});
+      sync();
+      return;
+    }
     const width = window.innerWidth;
     const height = window.innerHeight;
     const inset = 12;
