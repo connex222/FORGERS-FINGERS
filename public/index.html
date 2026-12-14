@@ -288,16 +288,22 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
             try { sessionStorage.removeItem(draftKey()); } catch { /* ignore */ }
           }
           break;
-        case 'bid_accepted': FF.sfx('bid', {volume:0.25}); toast(`Bid accepted: ${m.amount * 100} guineas on Lot ${m.lot}.`); break;
-        case 'pass_accepted': toast('Pass accepted. You may still admire a painting.'); break;
+        case 'bid_accepted': if (S?.phase !== 'auction') break; FF.sfx('bid', {volume:0.25}); toast(`Bid accepted: ${m.amount * 100} guineas on Lot ${m.lot}.`); break;
+        case 'pass_accepted': if (S?.phase !== 'auction') break; toast('Pass accepted. You may still admire a painting.'); break;
         case 'toast': toast(m.msg); break;
       }
     },
   });
 
+  function clearToast() {
+    clearTimeout(toast.t);
+    const t = $('#toast');
+    t.classList.remove('show');
+    t.textContent = '';
+  }
   function toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3500);
+    clearTimeout(toast.t); toast.t = setTimeout(clearToast, 3500);
   }
   function showError(msg) { const e = $('#joinErr'); if (e) e.textContent = msg; else toast(msg); }
   function buzz(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch { /* ignore */ } }
@@ -310,6 +316,7 @@ label { font-weight: 700; display: block; margin-bottom: 6px; }
 
   /* ---------- State ---------- */
   function onState(s) {
+    if (S && (S.phase !== s.phase || S.round !== s.round)) clearToast();
     S = s;
     reconnectUntil = Date.now() + (s.reconnectGraceMs || 0);
     $('#net').hidden = true;

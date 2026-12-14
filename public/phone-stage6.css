@@ -94,11 +94,14 @@ body[data-phase="draw"] #submit {min-height:clamp(46px,6.2dvh,58px);font-size:cl
 
 /* Stage 6 Batch D: keep the opt-in Sound button clear of the approved game logo
    on small drawing screens, without removing either control or changing art. */
-body[data-phase="draw"] .paint-masthead { padding-left:clamp(84px,21vw,94px); }
+body[data-phase="draw"] .paint-masthead { padding-left:clamp(94px,21vw,104px);
+  min-height:calc(51px + env(safe-area-inset-top,0px));
+  padding-right:calc(60px + env(safe-area-inset-right,0px)); }
 body[data-phase="draw"] .paint-masthead img { width:min(26vw,122px); min-width:0; }
 body[data-phase="draw"] #phoneAudio { top:calc(14px + env(safe-area-inset-top,0px))!important;left:8px!important; }
-@media (max-width:340px) {
-  body[data-phase="draw"] .paint-masthead {gap:5px;padding-right:7px;}
+@media (max-width:400px) {
+  body[data-phase="draw"] .paint-masthead img {display:none;}
+  body[data-phase="draw"] .paint-masthead {gap:5px;}
   body[data-phase="draw"] .paint-masthead .lot-marker {padding:4px 7px;}
   body[data-phase="draw"] .paint-masthead #drawHelp {min-width:40px;}
 }
